@@ -189,5 +189,19 @@ class LearningTests(unittest.TestCase):
         self.assertIn("report/render.py", g["feedback"])
 
 
+    def test_ordinary_failing_tests_share_one_candidate(self):
+        doc = copy.deepcopy(self.bundles["bad-tests"].doc)
+        doc["job"].update(job_id="many", result={"tests": [
+            "tests.test_acceptance.AcceptanceTests.test_discount_ten",
+            "tests.test_acceptance.AcceptanceTests.test_callable",
+            "tests.test_pricing.PricingTests.test_total",
+            "tests.test_pricing.PricingTests.test_unit_price"]})
+        m = self.memory("ok-job")
+        m.learn(Bundle(doc))
+        kinds = sorted(len(c.get("tests") or []) for c in m.data["candidates"].values())
+        self.assertEqual(kinds, [0, 3])      # test_callable has its own shape; the other three are grouped
+        self.assertIn("3 failing tests", render_candidates(m))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -51,8 +51,8 @@ def propose(memory, bundle) -> list:
     apis, _ = parse_all(bundle.contracts())
     tests = bundle.test_files()
     seen_ok = memory.accepted_fingerprints()
-    out = []
-    for test_id in report["failing_tests"][:MAX_PER_JOB]:
+    out, ordinary = [], []
+    for test_id in report["failing_tests"]:
         method = _method(test_id)
         if method in explained:
             continue
@@ -67,7 +67,14 @@ def propose(memory, bundle) -> list:
                 break
         cand["hints"] = sorted({finding_key(f) for f in findings
                                 if f.severity == "warn" and _method(f.where.rsplit("::", 1)[-1]) == method})
-        out.append((_cid(bundle.job_id, test_id), cand))
+        (out if cand["fingerprints"] else ordinary).append((_cid(bundle.job_id, test_id), cand))
+    out = out[:MAX_PER_JOB]
+    if ordinary:
+        # tests that look like ordinary ones: one entry for the job, not one per test
+        first = ordinary[0][1]
+        first["tests"] = [c["test"] for _, c in ordinary]
+        first["hints"] = sorted({h for _, c in ordinary for h in c["hints"]})
+        out.append((_cid(bundle.job_id, "ordinary"), first))
     key_facts = (memory.data["jobs"].get(bundle.job_id) or {}).get("keys") or {}
     if not report["failing_tests"] and not any(k.get("implicated") for k in key_facts.values()):
         out.append((_cid(bundle.job_id, report["category"]), {
@@ -114,7 +121,9 @@ def render_candidates(memory) -> str:
     for cid, c in sorted(cands.items(), key=lambda kv: (order.get(kv[1]["status"], 3), kv[0])):
         out.append(f"## {cid} — {c['status']} — job {c['job_id']}")
         out.append(f"- Kind: {c['kind']}" + (f" ({c['category']})" if c.get("category") else ""))
-        if c.get("test"):
+        if len(c.get("tests") or []) > 1:
+            out.append(f"- {len(c['tests'])} failing tests, none with an unusual shape, e.g. `{c['test']}`")
+        elif c.get("test"):
             out.append(f"- Failing test: `{c['test']}`")
         if c.get("reason"):
             out.append(f"- Recorded reason: {c['reason']}")
@@ -122,7 +131,8 @@ def render_candidates(memory) -> str:
         if fps:
             out.append("- Pattern never seen in an accepted job: " + ", ".join(f"`{f}`" for f in fps))
         elif c["kind"] == "failing-test":
-            out.append("- No distinctive pattern: every assertion shape in this test also occurs in accepted jobs.")
+            out.append("- No distinctive pattern: every assertion shape here also occurs in accepted jobs, "
+                       "so the fault is more likely in the code or the contract than in the form of the test.")
         if c.get("hints"):
             out.append("- Checks that fired here without settling it: " + ", ".join(c["hints"]))
         if c.get("text"):
