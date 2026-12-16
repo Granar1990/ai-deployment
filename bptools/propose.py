@@ -13,6 +13,7 @@ from bptools.contracts import parse_all
 from bptools.findings import finding_key
 from bptools.testvet import assert_fingerprints, testvet
 
+MAX_PER_JOB = 5
 SKIP = ("accepted", "in_progress", "never_planned")
 
 
@@ -51,7 +52,7 @@ def propose(memory, bundle) -> list:
     tests = bundle.test_files()
     seen_ok = memory.accepted_fingerprints()
     out = []
-    for test_id in report["failing_tests"]:
+    for test_id in report["failing_tests"][:MAX_PER_JOB]:
         method = _method(test_id)
         if method in explained:
             continue

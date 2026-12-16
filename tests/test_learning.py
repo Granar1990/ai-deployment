@@ -167,5 +167,27 @@ class LearningTests(unittest.TestCase):
         self.assertEqual((cand["kind"], cand["category"]), ("unexplained-block", "repair_cap"))
 
 
+    def test_failing_tests_named_only_in_the_reason_are_used(self):
+        doc = copy.deepcopy(self.bundles["bad-tests"].doc)
+        doc["job"].update(job_id="capped-2", result={
+            "reason": "repair cap reached (shop/pricing.py: 5/5); failing: "
+                      "['tests.test_acceptance.AcceptanceTests.test_public_names_same_objects', "
+                      "'tests.test_acceptance.AcceptanceTests.test_total_returns_none']"})
+        m = self.memory("ok-job")
+        m.learn(Bundle(doc))
+        self.assertTrue(m.data["jobs"]["capped-2"]["keys"]["expects-none"]["implicated"])
+        (cand,) = m.data["candidates"].values()      # only the test no blocking check explained
+        self.assertTrue(cand["test"].endswith("test_public_names_same_objects"))
+
+    def test_fit_from_small_modules_does_not_hide_a_large_one(self):
+        m = self.memory("ok-job")
+        for i in range(6):
+            m.data["jobs"][f"small{i}"] = dict(m.data["jobs"]["ok-job"])
+        self.assertGreaterEqual(m.size_model()["n"], 12)
+        g = plan_gate(self.bundles["big-unit"], m)
+        self.assertEqual(g["verdict"], "fail")
+        self.assertIn("report/render.py", g["feedback"])
+
+
 if __name__ == "__main__":
     unittest.main()

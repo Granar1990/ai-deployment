@@ -1,6 +1,8 @@
 """Explain one job, or tabulate many: what was planned, what it cost, why it ended as it did."""
 from __future__ import annotations
 
+import re
+
 from collections import Counter
 
 from bptools.findings import Finding
@@ -96,6 +98,8 @@ def autopsy(bundle) -> dict:
         contributing.append("tests_blamed_by_reviewer")
 
     failing = [str(t) for t in result.get("tests") or []]
+    if not failing:     # some block reasons carry the failing tests only as text
+        failing = list(dict.fromkeys(re.findall(r"\btests\.[A-Za-z_][\w.]*\w", reason)))
     if state == "ACCEPTED":
         category, side = "accepted", "none"
     elif state not in TERMINAL:

@@ -20,7 +20,13 @@ def _features(api: ModuleApi, contract_text: str) -> list:
 
 def predict_lines(api: ModuleApi, contract_text: str, model: dict | None = None) -> int:
     m = model or DEFAULT_MODEL
-    return int(round(sum(m[k] * x for k, x in zip(FEATURES, _features(api, contract_text)))))
+    feats = _features(api, contract_text)
+    lines = sum(m[k] * x for k, x in zip(FEATURES, feats))
+    seen = m.get("seen")
+    if seen and any(x > top for x, top in zip(feats[1:], seen)):
+        # bigger than anything the fit was trained on: a fit from small modules under-predicts large ones
+        lines = max(lines, sum(DEFAULT_MODEL[k] * x for k, x in zip(FEATURES, feats)))
+    return int(round(lines))
 
 
 def _solve(a, b):
@@ -72,6 +78,7 @@ def fit(pairs: list, ridge: float = 1.0) -> dict:
     w = _solve(ata, atb) or w0
     model = {name: round(max(0.0, v), 3) for name, v in zip(FEATURES, w)}
     model["n"] = len(xs)
+    model["seen"] = [max(x[i] for x in xs) for i in range(1, k)]
     return model
 
 
