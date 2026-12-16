@@ -20,6 +20,12 @@ class Finding:
             raise ValueError(f"bad severity {self.severity!r}")
 
 
+def finding_key(f) -> str:
+    """Evidence key: the rule, refined by a variant when the rule has distinct forms."""
+    v = (f.data or {}).get("variant")
+    return f"{f.rule}/{v}" if v else f.rule
+
+
 def to_json(findings) -> list:
     return [asdict(f) for f in findings]
 

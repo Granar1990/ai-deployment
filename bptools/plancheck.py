@@ -38,24 +38,31 @@ def _solve(a, b):
     return [m[i][n] / m[i][i] for i in range(n)]
 
 
-def calibrate(bundles: list, ridge: float = 1.0) -> dict:
-    """Fit the size predictor from recorded (contract, generated file) pairs.
+def samples(bundle) -> list:
+    """[[features, generated lines], ...] for every module of the bundle that was generated."""
+    out = []
+    files = bundle.files()
+    for path, text in bundle.contracts().items():
+        if os.path.basename(path).startswith("__") or path not in files:
+            continue
+        try:
+            api = parse_contract(text, path)
+        except ContractError:
+            continue
+        out.append([_features(api, text), float(files[path].count("\n") + 1)])
+    return out
 
-    Ridge regression pulled towards the default model, so a handful of samples
-    adjusts the defaults instead of replacing them.
-    """
-    xs, ys = [], []
-    for b in bundles:
-        files = b.files()
-        for path, text in b.contracts().items():
-            if os.path.basename(path).startswith("__") or path not in files:
-                continue
-            try:
-                api = parse_contract(text, path)
-            except ContractError:
-                continue
-            xs.append(_features(api, text))
-            ys.append(float(files[path].count("\n") + 1))
+
+def calibrate(bundles: list, ridge: float = 1.0) -> dict:
+    """Fit the size predictor from recorded (contract, generated file) pairs."""
+    return fit([s for b in bundles for s in samples(b)], ridge)
+
+
+def fit(pairs: list, ridge: float = 1.0) -> dict:
+    """Ridge regression pulled towards the default model, so a handful of samples
+    adjusts the defaults instead of replacing them."""
+    xs = [p[0] for p in pairs]
+    ys = [p[1] for p in pairs]
     w0 = [DEFAULT_MODEL[k] for k in FEATURES]
     if not xs:
         return dict(DEFAULT_MODEL)

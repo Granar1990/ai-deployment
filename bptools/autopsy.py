@@ -141,7 +141,10 @@ def autopsy(bundle) -> dict:
     return {
         "job_id": jid, "title": job.get("title") or "", "state": state,
         "category": category, "fault_side": side, "reason": reason, "contributing": contributing,
-        "failing_tests": failing, "units_total": len(bundle.units), "attempts": len(bundle.attempts),
+        "failing_tests": failing,
+        "size_rejected_paths": sorted({u.get("target_path") for u in bundle.units
+                                       if u["unit_id"] in {a.get("unit_id") for a in size_rejects}
+                                       and u.get("target_path")}), "units_total": len(bundle.units), "attempts": len(bundle.attempts),
         "rejected": len(rejected), "tokens_used": tokens_used, "tokens_wasted": wasted,
         "timeline": timeline, "findings": findings,
     }

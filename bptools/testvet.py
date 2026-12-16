@@ -9,6 +9,8 @@ from bptools.contracts import ClassApi, FuncSig, parse_all
 from bptools.findings import Finding
 
 TOOL = "testvet"
+_FP_BUILTINS = {"getattr", "hasattr", "len", "isinstance", "type", "callable", "list", "tuple", "set", "dict",
+                "str", "repr", "sorted", "id", "float", "int", "bool", "abs", "round"}
 RAISE_ASSERTS = {"assertRaises", "assertRaisesRegex", "assertWarns", "assertWarnsRegex"}
 UNITTEST_HELPERS = {"setUp", "tearDown", "addCleanup", "skipTest", "subTest", "enterContext",
                     "id", "shortDescription", "doCleanups", "run", "debug", "countTestCases"}
@@ -161,6 +163,7 @@ class _Vetter:
         self.tree = ast.parse(text)
         self.res = _Resolver(self.tree, apis)
         self.equalities = {}   # call source -> list[(value, where)]
+        self.fingerprints = {}  # test name -> [fingerprint of each assertion]
 
     def add(self, rule, sev, where, msg, **data):
         self.out.append(Finding(TOOL, rule, sev, f"{self.path}::{where}", msg, data))
@@ -257,6 +260,12 @@ class _Vetter:
                     in_raises.add(id(fake))
                     raise_blocks.append((_exc_names(node.args[0]), [fake], node.lineno))
 
+        fps = self.fingerprints.setdefault(where, [])
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Assert):
+                fps.append("assert " + self.norm(node.test, types))
+            elif isinstance(node, ast.Call) and (_self_assert(node) or "").startswith("assert"):
+                fps.append(f"{_self_assert(node)}({', '.join(self.norm(a, types) for a in node.args[:2])})")
         for node in ast.walk(fn):
             if isinstance(node, ast.Call):
                 name = _self_assert(node)
@@ -273,6 +282,35 @@ class _Vetter:
 
         if not asserted:
             self.add("no-assert", "warn", where, "test makes no assertion; it can only fail by crashing")
+
+    def norm(self, node, types) -> str:
+        """An expression with its names abstracted to kinds, for assertion fingerprints."""
+        if isinstance(node, ast.Constant):
+            v = node.value
+            if v is None:
+                return "None"
+            return "BOOL" if isinstance(v, bool) else "NUM" if isinstance(v, (int, float)) else \
+                "STR" if isinstance(v, str) else "LIT"
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            t = self.res.resolve(node, types)
+            return t.kind.upper() if t else "VAR"
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id in _FP_BUILTINS:
+                return f"{node.func.id}({', '.join(self.norm(a, types) for a in node.args)})"
+            t = self.res.resolve(node.func, types) if isinstance(node.func, (ast.Name, ast.Attribute)) else None
+            return f"CALL:{t.kind.upper()}" if t else "CALL"
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            return "SEQ"
+        if isinstance(node, ast.Dict):
+            return "MAP"
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return "not " + self.norm(node.operand, types)
+        if isinstance(node, ast.Compare):
+            parts = [self.norm(node.left, types)]
+            for op, right in zip(node.ops, node.comparators):
+                parts += [type(op).__name__, self.norm(right, types)]
+            return " ".join(parts)
+        return type(node).__name__
 
     # --- individual rules -------------------------------------------------
     def none_free_call(self, node, types):
@@ -321,7 +359,7 @@ class _Vetter:
                     self.add("identity-on-export", "warn", where,
                              f"asserts object identity between {ast.unparse(a)} and {ast.unparse(b)}; "
                              f"the contract fixes names and behaviour, not which object a re-export is",
-                             names=[ast.unparse(a), ast.unparse(b)])
+                             names=[ast.unparse(a), ast.unparse(b)], variant="getattr" if dynamic else "direct")
 
     def is_module_getattr(self, node, types) -> bool:
         """getattr(<planned module>, ...): a re-export looked up by name."""
@@ -392,21 +430,41 @@ class _Vetter:
                          f"{', '.join(sorted(documented))}", exception=exc)
 
 
-def vet_test_source(test_text: str, test_path: str, apis: dict) -> list:
+def vet_test_source(test_text: str, test_path: str, apis: dict, learned=None) -> list:
+    """Findings for one test file. `learned` is a list of {"id", "fingerprints", "text"} rules."""
     try:
         v = _Vetter(test_text, test_path, apis)
     except SyntaxError as e:
         return [Finding(TOOL, "test-syntax", "error", f"{test_path}::line {e.lineno}",
                         f"test file does not parse: {e.msg}")]
-    return v.run()
+    out = v.run()
+    for rule in learned or []:
+        wanted = set(rule.get("fingerprints") or [])
+        for where, fps in v.fingerprints.items():
+            hit = sorted(wanted.intersection(fps))
+            if hit:
+                out.append(Finding(TOOL, "learned-rule", "warn", f"{test_path}::{where}",
+                                   f"matches learned rule {rule['id']}: {rule.get('text') or hit[0]}",
+                                   {"variant": rule["id"], "fingerprints": hit}))
+    return out
 
 
-def testvet(bundle) -> list:
+def assert_fingerprints(test_text: str, test_path: str, apis: dict) -> dict:
+    """test name -> assertion fingerprints (names abstracted to kinds); {} when the file does not parse."""
+    try:
+        v = _Vetter(test_text, test_path, apis)
+    except SyntaxError:
+        return {}
+    v.run()
+    return v.fingerprints
+
+
+def testvet(bundle, learned=None) -> list:
     tests = bundle.test_files()
     if not tests:
         return [Finding(TOOL, "nothing-to-check", "info", bundle.job_id, "no test files in this bundle")]
     apis, _errors = parse_all(bundle.contracts())
     out = []
     for path in sorted(tests):
-        out += vet_test_source(tests[path], path, apis)
+        out += vet_test_source(tests[path], path, apis, learned)
     return out
