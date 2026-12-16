@@ -136,6 +136,8 @@ class Memory:
             "size_samples": samples(bundle) + _rejected_size_samples(bundle),
             "fingerprints": sorted(fps),
         }
+        from bptools.propose import propose   # late: propose reads this memory
+        propose(self, bundle)
         return True
 
     # --- derived views ----------------------------------------------------
