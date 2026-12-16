@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import sys
+import warnings
 from collections import Counter
 
 from bptools import autopsy as ap
@@ -158,6 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    warnings.simplefilter("ignore", SyntaxWarning)   # generated sources often carry sloppy escapes
     try:
         return args.fn(args)
     except BundleError as e:
