@@ -15,7 +15,10 @@ from bptools import autopsy as ap
 from bptools.harden import _static_file
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
-_STOP = {"self", "def", "class", "return", "returns", "raise", "raises", "none", "str", "int", "float", "bool",
+_STOP = {"module", "path", "file", "record", "contract", "name", "names", "data", "type", "object", "string",
+         "number", "result", "function", "method", "test", "tests", "code", "error", "input", "output",
+         "default", "given", "must", "each", "all", "new", "one", "two", "its", "has", "have", "use", "used",
+         "self", "def", "class", "return", "returns", "raise", "raises", "none", "str", "int", "float", "bool",
          "list", "dict", "the", "and", "for", "with", "not", "from", "import", "notimplementederror", "that",
          "this", "are", "when", "any", "value", "values"}
 
@@ -31,9 +34,31 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _comments(text: str) -> str:
+    """Comment text, which the syntax tree drops but which may carry part of the specification."""
+    import io
+    import tokenize
+    try:
+        toks = tokenize.generate_tokens(io.StringIO(text or "").readline)
+        return "\n".join(t.string.strip() for t in toks if t.type == tokenize.COMMENT)
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return ""
+
+
+def _full(text: str) -> str:
+    return _normal(text) + "\n#" + _comments(text)
+
+
+DEPS_UNKNOWN = "deps-unknown"
+
+
 def contract_key(text: str, dep_contracts: dict | None = None) -> str:
-    deps = sorted(_sha(_normal(t)) for t in (dep_contracts or {}).values() if isinstance(t, str))
-    return _sha(_normal(text) + "\n" + "\n".join(deps))[:24]
+    """Key of a contract against named neighbours. dep_contracts None means they could not be resolved."""
+    if dep_contracts is None:
+        deps = [DEPS_UNKNOWN]
+    else:
+        deps = sorted(f"{name}:{_sha(_full(t))}" for name, t in dep_contracts.items() if isinstance(t, str))
+    return _sha(_full(text) + "\n" + "\n".join(deps))[:24]
 
 
 def _words(text: str) -> set:
@@ -44,7 +69,8 @@ def _similarity(a: set, b: set) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
 
 
-def _deps_of(bundle, path: str) -> dict:
+def _deps_of(bundle, path: str):
+    """Dependency contracts of a module, or None when they cannot be established."""
     spec = bundle.spec_for(path)
     if isinstance(spec, dict) and isinstance(spec.get("dep_contracts"), dict):
         return spec["dep_contracts"]
@@ -52,8 +78,11 @@ def _deps_of(bundle, path: str) -> dict:
     mods = ((bundle.plan or {}).get("plan") or {}).get("modules") or []
     for m in mods:
         if isinstance(m, dict) and m.get("path") == path:
-            return {d: contracts[d] for d in m.get("depends_on") or [] if d in contracts}
-    return {}
+            wanted = m.get("depends_on") or []
+            if all(d in contracts for d in wanted):
+                return {d: contracts[d] for d in wanted}
+            return None
+    return None
 
 
 class Library:
@@ -92,6 +121,8 @@ class Library:
             if any(f.severity == "error" for f in _static_file(path, code, contract)):
                 continue
             deps = _deps_of(bundle, path)
+            if deps is None:
+                continue        # neighbours unknown: cannot vouch for the part
             key = contract_key(contract, deps)
             spec = bundle.spec_for(path) or {}
             test_path = spec.get("test_path")
@@ -106,7 +137,12 @@ class Library:
                 if bundle.job_id in old.get("jobs", []):
                     continue
                 part["jobs"] = old.get("jobs", []) + [bundle.job_id]   # built again and accepted again
-                part["code"], part["tests"] = old["code"], old.get("tests")
+                part["alternates"] = list(old.get("alternates") or [])
+                if _sha(code) != _sha(old["code"]):
+                    # a different accepted implementation of the same contract: keep the first, record the other
+                    part["alternates"].append({"job": bundle.job_id, "code_sha256": _sha(code),
+                                               "lines": code.count("\n") + 1})
+                part["code"], part["tests"], part["lines"] = old["code"], old.get("tests"), old.get("lines")
             d = os.path.join(self.dir, key)
             os.makedirs(d, exist_ok=True)
             tmp = os.path.join(d, "part.json.tmp")
@@ -125,25 +161,31 @@ class Library:
         scored.sort(key=lambda sp: (-sp[0], -len(sp[1].get("jobs", [])), sp[1]["key"]))
         return [dict(p, score=round(s, 3)) for s, p in scored[:k]]
 
-    def relevant(self, text: str, k: int = 2, min_hits: int = 2) -> list:
-        """Parts whose contract shares vocabulary with a free-text request."""
+    def relevant(self, text: str, k: int = 2, min_hits: int = 4, min_cover: float = 0.15) -> list:
+        """Parts whose contract shares real vocabulary with a free-text request.
+
+        Score = share of the part's own vocabulary that the request mentions; a part needs both
+        enough shared words and enough of itself covered, so two common words never qualify."""
         want = _words(text)
         scored = []
         for p in self.parts():
-            hits = len(want & _words(p["contract"] + " " + (p.get("purpose") or "") + " " + p["module_path"]))
-            if hits >= min_hits:
-                scored.append((hits, p))
+            have = _words(p["contract"] + " " + (p.get("purpose") or "") + " " + p["module_path"])
+            hits = len(want & have)
+            cover = hits / len(have) if have else 0.0
+            if hits >= min_hits and cover >= min_cover:
+                scored.append((cover, p))
         scored.sort(key=lambda sp: (-sp[0], -len(sp[1].get("jobs", [])), sp[1]["key"]))
-        return [dict(p, score=h) for h, p in scored[:k]]
+        return [dict(p, score=round(c, 3)) for c, p in scored[:k]]
 
     def match(self, bundle, k: int = 2) -> dict:
         """Per planned module: an exact reuse hit, or the closest parts as worked examples."""
         out = {}
         for path in bundle.impl_paths():
             contract = bundle.contract_for(path)
-            key = contract_key(contract, _deps_of(bundle, path))
-            hit = self.get(key)
-            out[path] = {"key": key, "reuse": key if hit else None,
+            deps = _deps_of(bundle, path)
+            key = contract_key(contract, deps)
+            hit = self.get(key) if deps is not None else None      # unknown neighbours: examples only
+            out[path] = {"key": key, "reuse": key if hit else None, "deps_known": deps is not None,
                          "examples": [{"key": p["key"], "module_path": p["module_path"], "score": p["score"]}
                                       for p in self.examples(contract, k, exclude=key)]}
         return out

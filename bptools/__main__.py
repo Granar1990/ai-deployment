@@ -11,10 +11,10 @@ from collections import Counter
 from bptools import autopsy as ap
 from bptools.bundle import BundleError, expand, export_job, list_jobs, load_bundle
 from bptools.dynvet import mutation_run, skeleton_run
-from bptools.findings import has_errors, render_markdown, to_json
+from bptools.findings import has_errors, instrument_id, render_markdown, to_json
 from bptools.harden import harden_fuzz, harden_static
 from bptools.plancheck import calibrate, plancheck
-from bptools.brief import apply_to_request, briefing
+from bptools.brief import BriefError, apply_to_request, briefing
 from bptools.gate import plan_gate, test_gate
 from bptools.library import Library
 from bptools.memory import Memory, MemoryFault, learn_bundles, learn_from_controller
@@ -159,7 +159,8 @@ def cmd_brief(args) -> int:
         if not isinstance(request, dict):
             raise BundleError(f"{args.request} is not a request object")
     text = briefing(memory, library, str((request or {}).get("spec_text") or ""))
-    result = json.dumps(apply_to_request(request, text), indent=1) if request is not None else text
+    result = (json.dumps(apply_to_request(request, text, instrument_id()), indent=1)
+              if request is not None else text)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as f:
             f.write(result + "\n")
@@ -172,8 +173,9 @@ def cmd_gate(args) -> int:
     memory, library = _open(args)
     bundle = load_bundle(args.bundle)
     verdict = plan_gate(bundle, memory, library) if args.which == "plan" else test_gate(bundle, memory)
+    verdict["instrument"] = instrument_id()
     print(json.dumps(verdict, indent=1))
-    return 1 if verdict["verdict"] == "fail" else 0
+    return 0        # a verdict was produced; read it from the JSON. Non-zero means no verdict.
 
 
 def cmd_library(args) -> int:
@@ -277,9 +279,14 @@ def main(argv=None) -> int:
     warnings.simplefilter("ignore", SyntaxWarning)   # generated sources often carry sloppy escapes
     try:
         return args.fn(args)
-    except (BundleError, MemoryFault, DecisionError) as e:
+    except (BundleError, MemoryFault, DecisionError, BriefError) as e:
         print(f"bptools: {e}", file=sys.stderr)
         return 2
+    except BrokenPipeError:
+        return 0
+    except Exception as e:  # noqa: BLE001 - a crash must never look like a finding or a failed gate
+        print(f"bptools: internal error, no result: {type(e).__name__}: {e}", file=sys.stderr)
+        return 3
     except BrokenPipeError:
         return 0
 

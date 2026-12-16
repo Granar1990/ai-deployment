@@ -88,7 +88,8 @@ class LearnCliTests(unittest.TestCase):
         with open(os.path.join(self.mem, "REPORT.md")) as f:
             report = f.read()
         self.assertIn("| `expects-none` | 1 | 0 | 1 | 1 |", report)
-        self.assertIn("Blocked jobs a check pointed at: 2 of 3", report)
+        self.assertIn("Blocked jobs a check pointed at: 2 of 2", report)
+        self.assertIn("Written by bptools at commit", report)
         self.assertTrue(os.path.exists(os.path.join(self.mem, "CANDIDATES.md")))
 
         req = os.path.join(self.tmp.name, "req.json")
@@ -102,7 +103,7 @@ class LearnCliTests(unittest.TestCase):
 
         b = os.path.join(self.mem, "bundles")
         code, out, _ = run("gate", "tests", os.path.join(b, "bad-tests"), "--memory", self.mem)
-        self.assertEqual((code, json.loads(out)["action"]), (1, "repair-tests"))
+        self.assertEqual((code, json.loads(out)["action"]), (0, "repair-tests"))    # verdict is in the JSON
         code, out, _ = run("gate", "plan", os.path.join(b, "ok-job"), "--memory", self.mem)
         verdict = json.loads(out)
         self.assertEqual((code, verdict["verdict"]), (0, "pass"))
@@ -121,6 +122,21 @@ class LearnCliTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("no candidate", err)
         self.assertEqual(run("brief", "--memory", os.path.join(self.tmp.name, "empty"))[1].strip(), "")
+
+
+class CrashTests(unittest.TestCase):
+    def test_a_crash_is_not_a_verdict(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            db, blobs = build_controller(tmp)
+            mem = os.path.join(tmp, "mem")
+            run("learn", "--memory", mem, "--db", db, "--blobs", blobs)
+            bundle = os.path.join(mem, "bundles", "ok-job")
+            with mock.patch("bptools.__main__.test_gate", side_effect=KeyError("boom")):
+                code, out, err = run("gate", "tests", bundle, "--memory", mem)
+            self.assertEqual((code, out), (3, ""))
+            self.assertIn("internal error, no result", err)
+            self.assertEqual(err.count("\n"), 1)
 
 
 if __name__ == "__main__":

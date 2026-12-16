@@ -3,6 +3,12 @@ from __future__ import annotations
 
 MARKER = "--- Notes from earlier jobs (added automatically) ---"
 MAX_LESSONS, MAX_PARTS, MAX_PART_CHARS = 6, 2, 3000
+MAX_LESSON_CHARS, MAX_BRIEF_CHARS, OWNER_SLOTS = 300, 4500, 2
+STRONG_MATCH = 0.5
+
+
+class BriefError(Exception):
+    pass
 
 LESSONS = {
     "expects-none": "Never write a test that expects None from a function whose contract returns a value.",
@@ -32,20 +38,33 @@ def _lesson(key: str, memory) -> str:
     return LESSONS.get(key) or LESSONS.get(key.split("/")[0]) or ""
 
 
-def lessons(memory) -> list:
-    """(text, evidence) for proven lessons, then accepted rules not yet proven, strongest first."""
-    stats, out, seen = memory.stats(), [], set()
+def _clip(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= MAX_LESSON_CHARS else text[:MAX_LESSON_CHARS - 1].rstrip() + "…"
+
+
+def all_lessons(memory) -> tuple:
+    """(kept, dropped): proven lessons strongest first, with slots reserved for owner-accepted rules."""
+    stats, proven, owner, seen = memory.stats(), [], [], set()
     for key in memory.proven():
-        text = _lesson(key, memory)
+        text = _clip(_lesson(key, memory))
         if text and text not in seen:
             seen.add(text)
             n = stats[key]["implicated"]
-            out.append((text, f"blocked {n} earlier job{'s' if n != 1 else ''}"))
+            proven.append((text, f"blocked {n} earlier job{'s' if n != 1 else ''}"))
     for rule in memory.learned_rules():
-        if rule["text"] not in seen:
-            seen.add(rule["text"])
-            out.append((rule["text"], "accepted by the owner after a blocked job"))
-    return out[:MAX_LESSONS]
+        text = _clip(rule["text"])
+        if text not in seen:
+            seen.add(text)
+            owner.append((text, "accepted by the owner after a blocked job"))
+    keep_owner = owner[:max(OWNER_SLOTS, MAX_LESSONS - len(proven))]
+    keep_proven = proven[:MAX_LESSONS - len(keep_owner)]
+    kept = keep_proven + keep_owner
+    return kept, [x for x in proven + owner if x not in kept]
+
+
+def lessons(memory) -> list:
+    return all_lessons(memory)[0]
 
 
 def briefing(memory, library=None, request_text: str = "") -> str:
@@ -66,19 +85,50 @@ def briefing(memory, library=None, request_text: str = "") -> str:
             if len(p["contract"]) <= budget:
                 budget -= len(p["contract"])
                 shown.append(p)
-        if shown:
-            parts += ["", "Modules already built and accepted here. Where one fits, plan the same interface "
-                          "unchanged so the proven code can be reused:"]
-            for p in shown:
-                parts += ["", f"# {p['module_path']} (library part {p['key']})", p["contract"].rstrip()]
-    return "\n".join(parts).strip()
+        strong = [p for p in shown if p["score"] >= STRONG_MATCH]
+        for group, lead in ((strong, "Modules already built and accepted here that closely match this request. "
+                                     "Where one fits, plan the same interface unchanged so the proven code "
+                                     "can be reused:"),
+                            ([p for p in shown if p not in strong],
+                             "Modules built and accepted here that may be relevant; use the interface only "
+                             "if it genuinely fits:")):
+            block = ["", lead]
+            for p in group:
+                block += ["", f"# {p['module_path']} (library part {p['key']}, match {p['score']})",
+                          p["contract"].rstrip()]
+            if group and len("\n".join(parts + block)) <= MAX_BRIEF_CHARS:
+                parts += block
+    text = "\n".join(parts).strip()
+    return text if len(text) <= MAX_BRIEF_CHARS else text[:MAX_BRIEF_CHARS].rsplit("\n", 1)[0]
 
 
-def apply_to_request(request: dict, text: str) -> dict:
-    """A copy of the request with the briefing at the end of spec_text; an old briefing is replaced."""
+def _sha(text: str) -> str:
+    import hashlib
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def apply_to_request(request: dict, text: str, instrument: str = "unknown") -> dict:
+    """A copy of the request with the briefing at the end of spec_text.
+
+    The request's own words are never cut: an earlier briefing is removed only when the
+    request carries the record of exactly what was appended and the spec still ends with it.
+    The record keeps the hashes an auditor needs: the spec before, the briefing, the instrument."""
     out = dict(request)
     spec = str(out.get("spec_text") or "")
-    if MARKER in spec:
-        spec = spec[:spec.index(MARKER)].rstrip()
-    out["spec_text"] = f"{spec}\n\n{MARKER}\n{text}\n" if text else spec
+    record = out.get("briefing") if isinstance(out.get("briefing"), dict) else None
+    if record and isinstance(record.get("suffix"), str) and record["suffix"] and spec.endswith(record["suffix"]):
+        spec = spec[:-len(record["suffix"])]
+        if _sha(spec) != record.get("spec_sha256_before"):
+            raise BriefError("the request text does not match its briefing record; not modified")
+    elif MARKER in spec:
+        raise BriefError("spec_text contains the briefing marker but no matching record; not modified "
+                         "(remove the old notes by hand, or brief the original request)")
+    out.pop("briefing", None)
+    if not text:
+        out["spec_text"] = spec
+        return out
+    suffix = f"\n\n{MARKER}\n{text}\n"
+    out["spec_text"] = spec + suffix
+    out["briefing"] = {"spec_sha256_before": _sha(spec), "text_sha256": _sha(text), "suffix": suffix,
+                       "instrument": instrument}
     return out

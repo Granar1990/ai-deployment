@@ -46,8 +46,9 @@ def propose(memory, bundle) -> list:
     if report["category"] in SKIP or (report["category"] != "in_progress" and not report["tokens_used"]):
         return []
     findings = memory.effective(testvet(bundle, memory.learned_rules()))
+    # explained = a blocking check names the test, or a rule the owner already accepted matches it
     explained = {_method(f.where.rsplit("::", 1)[-1]) for f in findings
-                 if f.severity == "error" and "::" in f.where}
+                 if "::" in f.where and (f.severity == "error" or f.rule == "learned-rule")}
     apis, _ = parse_all(bundle.contracts())
     tests = bundle.test_files()
     seen_ok = memory.accepted_fingerprints()

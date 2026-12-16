@@ -1,7 +1,8 @@
 """REPORT.md: what the memory holds and whether the pipeline is getting better."""
 from __future__ import annotations
 
-from bptools.brief import lessons
+from bptools.brief import all_lessons
+from bptools.findings import instrument_id
 
 
 def _pct(x) -> str:
@@ -10,7 +11,10 @@ def _pct(x) -> str:
 
 def render_report(memory, library=None) -> str:
     t, stats = memory.trend(), memory.stats()
+    kept, dropped = all_lessons(memory)
     out = ["# What the pipeline has learned", "",
+           f"Written by bptools at commit {instrument_id()} (cloud-authored, instrument only, not part of the "
+           "pipeline's deliverables).", "",
            f"- Finished jobs learned: {t['jobs']} ({t['accepted']} accepted, {t['blocked']} blocked)"
            + (f"; {t['synthetic_jobs_ignored']} jobs that used no model tokens are ignored"
               if t["synthetic_jobs_ignored"] else ""),
@@ -19,13 +23,21 @@ def render_report(memory, library=None) -> str:
            f"- Tokens: {t['tokens_used']} used, {t['tokens_wasted']} on discarded work "
            f"({_pct(t['wasted_share'])})",
            f"- Blocked jobs a check pointed at: {t['blocked_explained']} of {t['blocked']} "
-           f"({t['tokens_on_explained_blocks']} tokens were spent on those jobs)"]
+           f"({t['tokens_on_explained_blocks']} tokens were spent on those jobs, "
+           f"{t['largest_explained_job_tokens']} of them on a single job)"]
     if library is not None:
         out.append(f"- Library: {len(library.parts())} proven parts")
     opened = sum(c["status"] == "open" for c in memory.data["candidates"].values())
     out += [f"- Rule candidates awaiting a decision: {opened} (see CANDIDATES.md)", "",
             "## Lessons in the briefing", ""]
-    out += [f"- {text} ({why})" for text, why in lessons(memory)] or ["None yet: no check has been tied to a block."]
+    out += [f"- {text} ({why})" for text, why in kept] or ["None yet: no check has been tied to a block."]
+    if dropped:
+        out += ["", f"Left out for lack of room ({len(dropped)}):"] + [f"- {text} ({why})" for text, why in dropped]
+    if library is not None:
+        alt = sum(len(p.get("alternates") or []) for p in library.parts())
+        if alt:
+            out += ["", f"Library: {alt} later accepted implementation(s) differed from the stored one "
+                        "for the same contract; the first is kept."]
     out += ["", "## Evidence per check", "",
             "| Check | Jobs fired | Accepted | Blocked | Pointed at the block | Effect |", "|---|---|---|---|---|---|"]
     for key in sorted(stats, key=lambda k: (-stats[k]["implicated"], -stats[k]["fired"], k)):

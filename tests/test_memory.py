@@ -81,7 +81,7 @@ class MemoryTests(unittest.TestCase):
         m = Memory("x")
         for i in range(4):
             m.data["jobs"][f"a{i}"] = fake_job("accepted", {"noisy": {"count": 2, "implicated": False}}, order=i)
-        for i in range(2):
+        for i in range(3):
             m.data["jobs"][f"b{i}"] = fake_job("no_blame", {"sharp": {"count": 1, "implicated": True}}, order=9 + i)
         self.assertEqual(m.effective_severity("noisy", "warn"), "info")
         self.assertEqual(m.effective_severity("sharp", "warn"), "error")
@@ -101,11 +101,12 @@ class MemoryTests(unittest.TestCase):
     def test_trend_and_size_model(self):
         m = self.learned()
         t = m.trend()
-        self.assertEqual((t["jobs"], t["accepted"], t["blocked"], t["blocked_explained"]), (5, 2, 3, 2))
+        self.assertEqual((t["jobs"], t["accepted"], t["blocked"], t["blocked_explained"]), (4, 2, 2, 2))      # the zero-token job is not counted
         self.assertEqual(t["tokens_on_explained_blocks"], 20000 + 260000)
         self.assertEqual(m.size_model()["n"], 0)     # 8 samples: too few to trust a fit
         for i in range(2):
             m.data["jobs"][f"more{i}"] = dict(m.data["jobs"]["ok-job"])
+        self.assertEqual(m.trend()["largest_explained_job_tokens"], 260000)
         self.assertEqual(m.size_model()["n"], 12)    # includes the three rejected oversize generations
         self.assertTrue(m.accepted_fingerprints())
 
@@ -129,6 +130,37 @@ class MemoryTests(unittest.TestCase):
             m = Memory.load(os.path.join(tmp, "mem"))
             self.assertEqual(len(learn_from_controller(m, db, blobs)), 4)
             self.assertFalse(os.path.exists(os.path.join(tmp, "mem", "bundles", "ok-job")))
+
+
+    def test_check_that_fires_on_blocks_without_explaining_them_is_silenced(self):
+        m = Memory("x")
+        for i in range(3):
+            m.data["jobs"][f"a{i}"] = fake_job("accepted", {"vague": {"count": 1, "implicated": False}}, order=i)
+        for i in range(3):
+            m.data["jobs"][f"b{i}"] = fake_job("no_blame", {"vague": {"count": 1, "implicated": False}}, order=5 + i)
+        self.assertEqual(m.effective_severity("vague", "warn"), "info")     # 50% blocked, same as the base rate
+        for i in range(6):
+            m.data["jobs"][f"c{i}"] = fake_job("accepted", {}, order=20 + i)
+        self.assertEqual(m.effective_severity("vague", "warn"), "warn")     # now it does separate: keep it
+
+    def test_plan_finding_is_tied_to_a_block_that_names_its_module(self):
+        from bptools.memory import implicated
+        f = Finding("plancheck", "import-cycle", "error", "shop/cart.py", "m")
+        blocked = {"category": "other", "reason": "replan cap reached: shop/cart.py could not be planned"}
+        self.assertTrue(implicated(f, blocked))
+        self.assertFalse(implicated(f, dict(blocked, reason="replan cap reached: shop/pricing.py")))
+        self.assertFalse(implicated(f, dict(blocked, category="accepted")))
+
+    def test_old_bundles_are_pruned_but_facts_stay(self):
+        from bptools.memory import prune_bundles
+        with tempfile.TemporaryDirectory() as tmp:
+            db, blobs = build_controller(tmp)
+            m = Memory.load(os.path.join(tmp, "mem"))
+            learn_from_controller(m, db, blobs)
+            gone = prune_bundles(m, keep=2)
+            self.assertEqual(len(gone), 3)
+            self.assertEqual(len(os.listdir(os.path.join(tmp, "mem", "bundles"))), 2)
+            self.assertEqual(len(m.data["jobs"]), 5)
 
 
 if __name__ == "__main__":

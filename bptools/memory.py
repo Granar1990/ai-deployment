@@ -18,7 +18,9 @@ from bptools.plancheck import DEFAULT_MODEL, _features, fit, plancheck, samples
 from bptools.testvet import assert_fingerprints, testvet
 
 DEMOTE_MIN_JOBS, DEMOTE_ACCEPTED_SHARE = 4, 0.75
-PROMOTE_MIN_IMPLICATED = 2
+PROMOTE_MIN_IMPLICATED = 3
+NOISE_MIN_JOBS, NOISE_MARGIN = 6, 0.10
+KEEP_BUNDLES = 50
 MIN_SIZE_SAMPLES = 12   # a fit from a handful of small files badly under-predicts large ones
 _RANK = {"info": 0, "warn": 1, "error": 2}
 
@@ -33,6 +35,10 @@ def implicated(finding, report: dict) -> bool:
         return False
     if finding.rule == "size-risk":
         return finding.where in report.get("size_rejected_paths", [])
+    if finding.tool == "plancheck":
+        # a plan fault is tied to the block when the recorded reason names the module the finding named
+        path = finding.where.split("::", 1)[0]
+        return "/" in path and path in report.get("reason", "")
     if finding.tool == "testvet" and "::" in finding.where:
         method = finding.where.rsplit("::", 1)[1].rsplit(".", 1)[-1]
         text = report.get("reason", "") + " " + " ".join(report.get("failing_tests", []))
@@ -118,7 +124,7 @@ class Memory:
             if _RANK[f.severity] > _RANK[k["severity"]]:
                 k["severity"] = f.severity
         accepted = report["category"] == "accepted"
-        synthetic = accepted and not report["tokens_used"]
+        synthetic = not report["tokens_used"]     # no model work, whatever the outcome
         fps = set()
         if accepted and not synthetic:
             apis, _ = parse_all(bundle.contracts())
@@ -167,6 +173,12 @@ class Memory:
         if (st["fired"] >= DEMOTE_MIN_JOBS and not st["implicated"]
                 and st["accepted"] / st["fired"] >= DEMOTE_ACCEPTED_SHARE):
             return "info"
+        if st["fired"] >= NOISE_MIN_JOBS and not st["implicated"]:
+            # fires on blocked jobs no more often than jobs block anyway: it tells us nothing
+            jobs = self.real_jobs()
+            base = sum(j["category"] != "accepted" for j in jobs) / len(jobs) if jobs else 0.0
+            if st["blocked"] / st["fired"] <= base + NOISE_MARGIN:
+                return "info"
         if severity == "warn" and st["implicated"] >= PROMOTE_MIN_IMPLICATED and st["implicated"] > st["accepted"]:
             return "error"
         return severity
@@ -192,7 +204,7 @@ class Memory:
         return out
 
     def size_model(self) -> dict:
-        pairs = [s for j in self.data["jobs"].values() for s in j.get("size_samples") or []]
+        pairs = [s for j in self.real_jobs() for s in j.get("size_samples") or []]
         return fit(pairs) if len(pairs) >= MIN_SIZE_SAMPLES else dict(DEFAULT_MODEL)
 
     def trend(self) -> dict:
@@ -208,7 +220,9 @@ class Memory:
         explained = [j for j in done if j["category"] != "accepted"
                      and any(k.get("implicated") for k in (j.get("keys") or {}).values())]
         blocked = [j for j in done if j["category"] != "accepted"]
+        top = max((j["tokens_used"] for j in explained), default=0)
         return {
+            "largest_explained_job_tokens": top,
             "jobs": len(done), "accepted": sum(j["category"] == "accepted" for j in done),
             "pass_rate": rate(done), "pass_rate_first_half": rate(done[:half]) if half else None,
             "pass_rate_second_half": rate(done[half:]) if half else None, "pass_rate_last_5": rate(done[-5:]),
@@ -237,4 +251,20 @@ def learn_from_controller(memory: Memory, db_path: str, blob_root: str, library=
     """Export (read-only) and learn every finished job the memory has not seen."""
     dest = os.path.join(memory.dir, "bundles")
     new = [j for j in list_jobs(db_path, finished_only=True) if not memory.is_learned(j)]   # never export a running job
-    return learn_bundles(memory, [load_bundle(export_job(db_path, blob_root, j, dest)) for j in new], library)
+    learned = learn_bundles(memory, [load_bundle(export_job(db_path, blob_root, j, dest)) for j in new], library)
+    prune_bundles(memory)
+    return learned
+
+
+def prune_bundles(memory: Memory, keep: int = KEEP_BUNDLES) -> list:
+    """Delete exported copies of all but the newest jobs. The learned facts stay in memory.json."""
+    import shutil
+    dest = os.path.join(memory.dir, "bundles")
+    jobs = sorted(memory.data["jobs"].items(), key=lambda kv: (kv[1].get("order") or 0, kv[0]))
+    gone = []
+    for job_id, _ in jobs[:-keep] if keep else jobs:
+        d = os.path.join(dest, job_id)
+        if os.path.isdir(d) and os.path.realpath(d).startswith(os.path.realpath(dest) + os.sep):
+            shutil.rmtree(d)
+            gone.append(job_id)
+    return gone

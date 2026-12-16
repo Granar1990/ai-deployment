@@ -20,6 +20,18 @@ class Finding:
             raise ValueError(f"bad severity {self.severity!r}")
 
 
+def instrument_id() -> str:
+    """Commit of this checkout, so every report can name the instrument that wrote it."""
+    import os
+    import subprocess
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    try:
+        out = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=5)
+        return out.stdout.strip() if out.returncode == 0 and out.stdout.strip() else "unknown"
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+
+
 def finding_key(f) -> str:
     """Evidence key: the rule, refined by a variant when the rule has distinct forms."""
     v = (f.data or {}).get("variant")

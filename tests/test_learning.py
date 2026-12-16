@@ -2,7 +2,7 @@ import copy
 import tempfile
 import unittest
 
-from bptools.brief import MARKER, apply_to_request, briefing
+from bptools.brief import MARKER, BriefError, all_lessons, apply_to_request, briefing
 from bptools.bundle import Bundle, load_bundle
 from bptools.gate import plan_gate, test_gate
 from bptools.library import Library
@@ -67,6 +67,8 @@ class LearningTests(unittest.TestCase):
         twice = apply_to_request(once, "- lesson two")
         self.assertEqual(req["spec_text"], "Build it.")
         self.assertEqual(twice["spec_text"].count(MARKER), 1)
+        self.assertEqual(apply_to_request(twice, "")["spec_text"], "Build it.")
+        self.assertNotIn("briefing", apply_to_request(twice, ""))
         self.assertIn("lesson two", twice["spec_text"])
         self.assertNotIn("lesson one", twice["spec_text"])
         self.assertTrue(twice["spec_text"].startswith("Build it."))
@@ -126,8 +128,11 @@ class LearningTests(unittest.TestCase):
         self.assertIn("Do not compare exported functions by identity.", briefing(m))
         # the rule now earns its own evidence: a second block it points at promotes it to an error
         m.learn(self.identity_block("identity-block-2"))
+        early = test_gate(self.identity_block("next"), m)["feedback"].get("tests/test_acceptance.py", "")
+        self.assertNotIn("test_public_names_same_objects", early)          # two blocks are not yet enough
         m.learn(self.identity_block("identity-block-3"))
-        self.assertEqual(m.stats()[f"learned-rule/{cid}"]["implicated"], 2)
+        m.learn(self.identity_block("identity-block-4"))
+        self.assertEqual(m.stats()[f"learned-rule/{cid}"]["implicated"], 3)
         g = test_gate(self.identity_block("next"), m)
         self.assertIn("test_public_names_same_objects", g["feedback"]["tests/test_acceptance.py"])
         self.assertEqual(len(m.data["candidates"]), 1)      # later blocks were explained, no new candidates
@@ -214,6 +219,43 @@ class LearningTests(unittest.TestCase):
         learn_bundles(m, [self.bundles["ok-job"]])   # the same shapes now occur in accepted work
         (cand,) = m.data["candidates"].values()
         self.assertEqual(len(cand["tests"]), 2)
+
+
+    def test_request_text_is_never_cut(self):
+        copied = {"spec_text": f"Part one.\n\n{MARKER}\n- old note\n\nPart two, written by a person.",
+                  "size_hint": "s"}
+        with self.assertRaises(BriefError):         # marker present, no record: refuse, do not guess
+            apply_to_request(copied, "- new")
+        once = apply_to_request({"spec_text": "Build it."}, "- lesson", "abc123")
+        self.assertEqual(once["briefing"]["instrument"], "abc123")
+        self.assertEqual(len(once["briefing"]["spec_sha256_before"]), 64)
+        edited = dict(once, spec_text=once["spec_text"] + "One more requirement.")
+        with self.assertRaises(BriefError):         # someone wrote after the notes: refuse
+            apply_to_request(edited, "- new")
+
+    def test_briefing_has_one_enforced_size_limit(self):
+        from bptools.brief import MAX_BRIEF_CHARS, MAX_LESSON_CHARS
+        m = self.memory("ok-job")
+        m.learn(self.identity_block())
+        decide(m, next(iter(m.data["candidates"])), "accept", "x" * 5000)
+        text = briefing(m)
+        self.assertLessEqual(len(text), MAX_BRIEF_CHARS)
+        self.assertLessEqual(max(len(line) for line in text.splitlines()), MAX_LESSON_CHARS + 80)
+
+    def test_owner_accepted_rule_keeps_a_slot(self):
+        m = self.memory("ok-job")
+        m.learn(self.identity_block())
+        decide(m, next(iter(m.data["candidates"])), "accept", "Owner rule.")
+        keys = ["expects-none", "contradiction", "raises-forbidden", "unknown-name", "bad-arity", "no-assert",
+                "name-shadow", "import-cycle"]
+        for i, key in enumerate(keys):      # eight proven lessons compete for six places
+            m.data["jobs"][f"p{i}"] = dict(m.data["jobs"]["identity-block"],
+                                           keys={key: {"count": 1, "implicated": True}})
+        kept, dropped = all_lessons(m)
+        self.assertEqual(len(kept), 6)
+        self.assertIn("Owner rule.", [t for t, _ in kept])
+        self.assertGreaterEqual(len(dropped), 3)
+        self.assertNotIn("Owner rule.", [t for t, _ in dropped])
 
 
 if __name__ == "__main__":
