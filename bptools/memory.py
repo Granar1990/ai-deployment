@@ -228,6 +228,8 @@ def learn_bundles(memory: Memory, bundles: list, library=None) -> list:
             out.append(bundle.job_id)
             if library is not None:
                 library.add(bundle)
+    from bptools.propose import consolidate
+    consolidate(memory)
     return out
 
 

@@ -92,6 +92,25 @@ def live_fingerprints(memory, cand: dict) -> list:
     return [fp for fp in cand.get("fingerprints") or [] if fp not in seen_ok]
 
 
+def consolidate(memory) -> None:
+    """Merge a job's open candidates whose patterns have since turned up in accepted jobs into one entry."""
+    cands, by_job = memory.data["candidates"], {}
+    for cid in sorted(cands):
+        c = cands[cid]
+        if c["status"] == "open" and c["kind"] == "failing-test" and not live_fingerprints(memory, c):
+            by_job.setdefault(c["job_id"], []).append(cid)
+    for cids in by_job.values():
+        keep = cands[cids[0]]
+        tests = list(keep.get("tests") or [keep["test"]])
+        for cid in cids[1:]:
+            other = cands.pop(cid)
+            tests += [t for t in (other.get("tests") or [other["test"]]) if t not in tests]
+            keep["hints"] = sorted(set(keep["hints"]) | set(other["hints"]))
+        keep["fingerprints"] = []
+        if len(tests) > 1:
+            keep["tests"] = tests
+
+
 def decide(memory, cid: str, verdict: str, text: str | None = None) -> dict:
     cand = memory.data["candidates"].get(cid)
     if cand is None:

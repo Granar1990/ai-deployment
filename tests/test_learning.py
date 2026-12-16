@@ -203,5 +203,18 @@ class LearningTests(unittest.TestCase):
         self.assertIn("3 failing tests", render_candidates(m))
 
 
+    def test_candidates_merge_once_their_pattern_shows_up_in_accepted_work(self):
+        from bptools.memory import learn_bundles
+        doc = copy.deepcopy(self.bundles["bad-tests"].doc)
+        doc["job"].update(job_id="early", created_at=1, result={"tests": [
+            "tests.test_pricing.PricingTests.test_total", "tests.test_pricing.PricingTests.test_unit_price"]})
+        m = Memory("unused")
+        learn_bundles(m, [Bundle(doc)])              # nothing accepted yet: every shape looks unusual
+        self.assertEqual(len(m.data["candidates"]), 2)
+        learn_bundles(m, [self.bundles["ok-job"]])   # the same shapes now occur in accepted work
+        (cand,) = m.data["candidates"].values()
+        self.assertEqual(len(cand["tests"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
