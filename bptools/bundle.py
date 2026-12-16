@@ -25,7 +25,7 @@ def _connect(db_path: str) -> sqlite3.Connection:
     return con
 
 
-FINISHED_STATES = ("ACCEPTED", "BLOCKED")
+FINISHED_STATES = ("ACCEPTED", "BLOCKED", "FAILED", "CANCELLED")   # same set as autopsy.TERMINAL
 
 
 def list_jobs(db_path: str, finished_only: bool = False) -> list:
