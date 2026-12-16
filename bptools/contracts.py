@@ -66,10 +66,10 @@ def _doc_exceptions(doc: str):
     never = set()
     for m in re.finditer(r"[Nn]ever\s+raises?\s+([^.;\n]*)", doc):
         never |= set(re.findall(_EXC, m.group(1)))
+    # Contracts word this many ways ("Raises X", "Propagates X unchanged", "X is raised when"),
+    # so every exception named outside a "never raises" clause counts as documented.
     stripped = re.sub(r"[Nn]ever\s+raises?\s+[^.;\n]*", " ", doc)
-    raises = set()
-    for m in re.finditer(r"\b[Rr]aises?:?\s+([^.;\n]*)", stripped):
-        raises |= set(re.findall(_EXC, m.group(1)))
+    raises = set(re.findall(r"\b" + _EXC + r"\b", stripped))
     return raises, never
 
 

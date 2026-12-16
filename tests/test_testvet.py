@@ -82,6 +82,19 @@ class TestVetTests(unittest.TestCase):
         self.assertEqual(sorted(f.where.split(".")[-1] for f in got["raises-forbidden"]), ["test_a", "test_d"])
         self.assertEqual([f.where.split(".")[-1] for f in got["raises-undocumented"]], ["test_b"])
 
+    def test_identity_through_getattr_on_a_package(self):
+        got = by_rule(vet("def test_a(self):\n    for name, target in (('total', shop.pricing.total),):\n"
+                          "        self.assertIs(getattr(shop, name), target)"))
+        self.assertIn("identity-on-export", got)
+        got = by_rule(vet("def test_a(self):\n    x = object()\n    self.assertIs(x, x)"))
+        self.assertNotIn("identity-on-export", got)
+
+    def test_exceptions_documented_in_other_words(self):
+        from bptools.contracts import parse_contract
+        f = parse_contract('def f(t: str) -> float:\n    """Propagates ValueError unchanged for malformed input. '
+                           'Raises TypeError if t is not a str. Never raises KeyError."""\n').functions["f"]
+        self.assertEqual((f.raises, f.never_raises), ({"ValueError", "TypeError"}, {"KeyError"}))
+
     def test_helper_methods_count_as_assertions(self):
         got = by_rule(vet("def check(self, x):\n    self.assertEqual(x, 1.0)\n"
                           "def test_a(self):\n    self.check(total([1.0]))"))

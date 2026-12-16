@@ -312,14 +312,23 @@ class _Vetter:
                     break
         if name in ("assertIs", "assertIsNot") and len(args) >= 2:
             a, b = args[0], args[1]
-            if all(isinstance(x, (ast.Name, ast.Attribute)) for x in (a, b)):
-                ta, tb = self.res.resolve(a, types), self.res.resolve(b, types)
-                exported = [t for t in (ta, tb) if t and t.kind in ("function", "class", "constant")]
+            dynamic = [x for x in (a, b) if self.is_module_getattr(x, types)]
+            if dynamic or all(isinstance(x, (ast.Name, ast.Attribute)) for x in (a, b)):
+                ta, tb = [self.res.resolve(x, types) if isinstance(x, (ast.Name, ast.Attribute)) else None
+                          for x in (a, b)]
+                exported = dynamic or [t for t in (ta, tb) if t and t.kind in ("function", "class", "constant")]
                 if exported:
                     self.add("identity-on-export", "warn", where,
                              f"asserts object identity between {ast.unparse(a)} and {ast.unparse(b)}; "
                              f"the contract fixes names and behaviour, not which object a re-export is",
                              names=[ast.unparse(a), ast.unparse(b)])
+
+    def is_module_getattr(self, node, types) -> bool:
+        """getattr(<planned module>, ...): a re-export looked up by name."""
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr" and node.args:
+            t = self.res.resolve(node.args[0], types) if isinstance(node.args[0], (ast.Name, ast.Attribute)) else None
+            return bool(t and t.kind == "module")
+        return False
 
     def check_plain_assert(self, node, where, types):
         t = node.test
