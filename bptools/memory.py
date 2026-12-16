@@ -220,14 +220,19 @@ class Memory:
         }
 
 
-def learn_from_controller(memory: Memory, db_path: str, blob_root: str) -> list:
-    """Export and learn every finished job the memory has not seen. Returns the newly learned bundles."""
+def learn_bundles(memory: Memory, bundles: list, library=None) -> list:
+    """Learn finished jobs oldest first; accepted ones also stock the library. Returns the job ids learned."""
     out = []
-    dest = os.path.join(memory.dir, "bundles")
-    for job_id in list_jobs(db_path):
-        if memory.is_learned(job_id):
-            continue
-        bundle = load_bundle(export_job(db_path, blob_root, job_id, dest))
+    for bundle in sorted(bundles, key=lambda b: (b.job.get("created_at") or 0, b.job_id)):
         if memory.learn(bundle):
-            out.append(bundle)
+            out.append(bundle.job_id)
+            if library is not None:
+                library.add(bundle)
     return out
+
+
+def learn_from_controller(memory: Memory, db_path: str, blob_root: str, library=None) -> list:
+    """Export (read-only) and learn every finished job the memory has not seen."""
+    dest = os.path.join(memory.dir, "bundles")
+    new = [j for j in list_jobs(db_path) if not memory.is_learned(j)]
+    return learn_bundles(memory, [load_bundle(export_job(db_path, blob_root, j, dest)) for j in new], library)

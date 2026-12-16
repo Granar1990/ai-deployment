@@ -14,6 +14,12 @@ from bptools.dynvet import mutation_run, skeleton_run
 from bptools.findings import has_errors, render_markdown, to_json
 from bptools.harden import harden_fuzz, harden_static
 from bptools.plancheck import calibrate, plancheck
+from bptools.brief import apply_to_request, briefing
+from bptools.gate import plan_gate, test_gate
+from bptools.library import Library
+from bptools.memory import Memory, MemoryFault, learn_bundles, learn_from_controller
+from bptools.propose import DecisionError, decide, render_candidates
+from bptools.report import render_report
 from bptools.testvet import testvet
 
 
@@ -117,6 +123,88 @@ def cmd_all(args) -> int:
     return 0
 
 
+def _open(args):
+    return Memory.load(args.memory), Library(os.path.join(args.memory, "library"))
+
+
+def _write_reports(memory, library) -> None:
+    for name, text in (("REPORT.md", render_report(memory, library)), ("CANDIDATES.md", render_candidates(memory))):
+        with open(os.path.join(memory.dir, name), "w", encoding="utf-8") as f:
+            f.write(text)
+
+
+def cmd_learn(args) -> int:
+    memory, library = _open(args)
+    if args.db:
+        if not args.blobs:
+            raise BundleError("--db needs --blobs")
+        learned = learn_from_controller(memory, args.db, args.blobs, library)
+    else:
+        learned = learn_bundles(memory, _bundles(args), library)
+    memory.save()
+    _write_reports(memory, library)
+    t = memory.trend()
+    print(f"learned {len(learned)} new job(s); memory holds {t['jobs']} finished jobs, "
+          f"{len(memory.proven())} proven lesson(s), {len(library.parts())} library part(s)")
+    print(os.path.join(memory.dir, "REPORT.md"))
+    return 0
+
+
+def cmd_brief(args) -> int:
+    memory, library = _open(args)
+    request = None
+    if args.request:
+        with open(args.request, encoding="utf-8") as f:
+            request = json.load(f)
+        if not isinstance(request, dict):
+            raise BundleError(f"{args.request} is not a request object")
+    text = briefing(memory, library, str((request or {}).get("spec_text") or ""))
+    result = json.dumps(apply_to_request(request, text), indent=1) if request is not None else text
+    if args.out:
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(result + "\n")
+    else:
+        print(result)
+    return 0
+
+
+def cmd_gate(args) -> int:
+    memory, library = _open(args)
+    bundle = load_bundle(args.bundle)
+    verdict = plan_gate(bundle, memory, library) if args.which == "plan" else test_gate(bundle, memory)
+    print(json.dumps(verdict, indent=1))
+    return 1 if verdict["verdict"] == "fail" else 0
+
+
+def cmd_library(args) -> int:
+    _, library = _open(args)
+    bundle = load_bundle(args.bundle)
+    if args.which == "match":
+        print(json.dumps(library.match(bundle), indent=1))
+        return 0
+    contract = bundle.contract_for(args.module)
+    if contract is None:
+        raise BundleError(f"no contract for {args.module} in {bundle.job_id}")
+    keep = ("key", "module_path", "score", "contract", "code", "tests", "jobs")
+    print(json.dumps([{k: p.get(k) for k in keep} for p in library.examples(contract, args.k)], indent=1))
+    return 0
+
+
+def cmd_candidates(args) -> int:
+    memory, _ = _open(args)
+    print(render_candidates(memory), end="")
+    return 0
+
+
+def cmd_decide(args) -> int:
+    memory, library = _open(args)
+    cand = decide(memory, args.id, args.verdict, args.text)
+    memory.save()
+    _write_reports(memory, library)
+    print(f"{args.id}: {cand['status']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="bptools", description="Offline quality tools for the BigProg pipeline.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -154,6 +242,33 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True)
     s.add_argument("--exec", action="store_true", help="include the checks that execute generated code")
     s.add_argument("--model")
+
+    def mem(name, fn, help_):
+        s = sub.add_parser(name, help=help_)
+        s.add_argument("--memory", required=True, metavar="DIR", help="memory directory (created on first learn)")
+        s.set_defaults(fn=fn)
+        return s
+
+    s = mem("learn", cmd_learn, "learn from finished jobs: update memory, library, REPORT.md, CANDIDATES.md")
+    s.add_argument("--db", help="controller database (opened read-only)")
+    s.add_argument("--blobs")
+    s.add_argument("bundles", nargs="*", metavar="BUNDLE")
+    s = mem("brief", cmd_brief, "print the briefing, or add it to a request file")
+    s.add_argument("--request", metavar="FILE", help="request JSON with spec_text")
+    s.add_argument("--out", metavar="FILE")
+    s = mem("gate", cmd_gate, "verdict and feedback on a plan or a test set, as JSON")
+    s.add_argument("which", choices=("plan", "tests"))
+    s.add_argument("bundle", metavar="BUNDLE")
+    s = mem("library", cmd_library, "reuse hits and worked examples for a plan")
+    s.add_argument("which", choices=("match", "examples"))
+    s.add_argument("bundle", metavar="BUNDLE")
+    s.add_argument("--module", help="module path, for examples")
+    s.add_argument("-k", type=int, default=2)
+    mem("candidates", cmd_candidates, "list rule candidates awaiting a decision")
+    s = mem("decide", cmd_decide, "accept or reject a rule candidate")
+    s.add_argument("id")
+    s.add_argument("verdict", choices=("accept", "reject"))
+    s.add_argument("--text", help="the lesson, in a sentence addressed to the model")
     return p
 
 
@@ -162,7 +277,7 @@ def main(argv=None) -> int:
     warnings.simplefilter("ignore", SyntaxWarning)   # generated sources often carry sloppy escapes
     try:
         return args.fn(args)
-    except BundleError as e:
+    except (BundleError, MemoryFault, DecisionError) as e:
         print(f"bptools: {e}", file=sys.stderr)
         return 2
     except BrokenPipeError:

@@ -32,6 +32,37 @@ python3 -m bptools all bundles/ --out reports/            # one report per job +
 `plancheck`, `testvet` and `harden` exit 1 when they report an error, so they
 can be used as gates. Add `--json` for machine-readable output.
 
+### Learning from job to job
+
+`learn` turns every finished job into evidence and keeps it in a *memory
+directory* of your choosing (outside this repository). Run it after each job,
+or on a timer; a job is learned once and running jobs are left for later.
+
+```
+python3 -m bptools learn --memory MEM --db CONTROLLER.db --blobs BLOB_ROOT
+python3 -m bptools brief --memory MEM --request request.json --out request.briefed.json
+python3 -m bptools gate plan  BUNDLE --memory MEM      # exit 1 = replan, feedback in the JSON
+python3 -m bptools gate tests BUNDLE --memory MEM      # exit 1 = repair the named test files
+python3 -m bptools library match BUNDLE --memory MEM   # exact reuse hits and worked examples
+python3 -m bptools candidates --memory MEM
+python3 -m bptools decide --memory MEM C-1a2b3c4d accept --text "the lesson, as one sentence"
+```
+
+| Piece | What it does |
+|---|---|
+| Memory (`memory.json`) | Per job: outcome, cost, which checks fired, and whether a check *pointed at the thing that blocked the job* (its test is one of the failing tests, or its module was rejected for size). |
+| Evidence | A check that pointed at a real block is a *proven lesson*. A check that fires in 4+ jobs, never points at a block, and mostly fires on accepted jobs is silenced. A warning that pointed at 2+ blocks, more often than it fired on accepted jobs, becomes blocking. |
+| Size model | Refitted from every generated module, including the ones rejected for length, once there are 12 samples. |
+| Briefing | Up to six proven lessons with their evidence, plus the contracts of up to two library parts relevant to the request, appended once to the request's `spec_text`. Empty until something is proven. |
+| Gates | The plan check and test vetting with evidence-adjusted severities; JSON verdict with the action (`replan`, `repair-tests`) and feedback text per file. |
+| Library (`library/`) | Every module of an accepted job: contract, code and its tests, keyed by the contract plus the contracts it depends on. An exact key match means the same part was built and accepted before. |
+| Rule candidates (`CANDIDATES.md`) | A block no blocking check explained is recorded with the failing test and any assertion shape never seen in an accepted job. Nothing is applied until `decide ... accept`; an accepted rule is then vetted like any other and earns or loses its standing by evidence. |
+| `REPORT.md` | Pass rate over time, tokens on discarded work, evidence per check, blocked jobs and what pointed at them. |
+
+Jobs that used no model tokens are treated as synthetic and kept out of the
+statistics and the library. The memory directory holds job data: keep it out
+of version control.
+
 ### Running generated code
 
 Only `--exec` and `--mutate` execute generated code. It runs in a temporary

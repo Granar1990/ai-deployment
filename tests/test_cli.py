@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -66,6 +67,60 @@ class CliTests(unittest.TestCase):
         self.assertIn("Totals: 5 job(s)", out)
         code, out, _ = run("calibrate", self.bundles)
         self.assertIn("per_function", json.loads(out))
+
+
+class LearnCliTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db, self.blobs = build_controller(self.tmp.name)
+        self.mem = os.path.join(self.tmp.name, "mem")
+
+    def learn(self):
+        return run("learn", "--memory", self.mem, "--db", self.db, "--blobs", self.blobs)
+
+    def test_learn_then_brief_gate_library(self):
+        code, out, _ = self.learn()
+        self.assertEqual(code, 0)
+        self.assertIn("learned 5 new job(s)", out)
+        self.assertIn("2 proven lesson(s), 2 library part(s)", out)
+        self.assertIn("learned 0 new job(s)", self.learn()[1])
+        with open(os.path.join(self.mem, "REPORT.md")) as f:
+            report = f.read()
+        self.assertIn("| `expects-none` | 1 | 0 | 1 | 1 |", report)
+        self.assertIn("Blocked jobs a check pointed at: 2 of 3", report)
+        self.assertTrue(os.path.exists(os.path.join(self.mem, "CANDIDATES.md")))
+
+        req = os.path.join(self.tmp.name, "req.json")
+        with open(req, "w") as f:
+            json.dump({"spec_text": "A shop cart with total price and discount.", "size_hint": "s"}, f)
+        code, out, _ = run("brief", "--memory", self.mem, "--request", req)
+        doc = json.loads(out)
+        self.assertEqual((code, doc["size_hint"]), (0, "s"))
+        self.assertIn("expects None", doc["spec_text"])
+        self.assertIn("shop/pricing.py", doc["spec_text"])
+
+        b = os.path.join(self.mem, "bundles")
+        code, out, _ = run("gate", "tests", os.path.join(b, "bad-tests"), "--memory", self.mem)
+        self.assertEqual((code, json.loads(out)["action"]), (1, "repair-tests"))
+        code, out, _ = run("gate", "plan", os.path.join(b, "ok-job"), "--memory", self.mem)
+        verdict = json.loads(out)
+        self.assertEqual((code, verdict["verdict"]), (0, "pass"))
+        self.assertTrue(all(v["reuse"] for v in verdict["library"].values()))
+        code, out, _ = run("library", "examples", os.path.join(b, "bad-tests"), "--memory", self.mem,
+                           "--module", "shop/pricing.py")
+        self.assertIn("def total", json.loads(out)[0]["code"])
+
+    def test_memory_faults_are_one_line_errors(self):
+        os.makedirs(self.mem)
+        with open(os.path.join(self.mem, "memory.json"), "w") as f:
+            f.write("[]")
+        code, _, err = self.learn()
+        self.assertEqual((code, err.count("\n")), (2, 1))
+        code, _, err = run("decide", "--memory", os.path.join(self.tmp.name, "empty"), "C-nope", "accept")
+        self.assertEqual(code, 2)
+        self.assertIn("no candidate", err)
+        self.assertEqual(run("brief", "--memory", os.path.join(self.tmp.name, "empty"))[1].strip(), "")
 
 
 if __name__ == "__main__":
