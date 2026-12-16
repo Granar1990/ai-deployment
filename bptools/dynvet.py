@@ -23,8 +23,11 @@ def skeleton_run(bundle, **limits) -> list:
     out = []
     for tid, status in sorted(res.tests.items()):
         if status == "pass":
-            out.append(Finding(TOOL, "vacuous-test", "warn", tid,
-                               "passes against the bare skeleton, so it does not check any behaviour"))
+            # Info, not a warning: contracts define data types, constants and patterns outright,
+            # and tests of those legitimately pass before any code is generated.
+            out.append(Finding(TOOL, "vacuous-test", "info", tid,
+                               "passes against the bare skeleton: it checks only what the contract itself "
+                               "already defines, not generated behaviour"))
     return out
 
 
