@@ -163,5 +163,31 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(len(m.data["jobs"]), 5)
 
 
+    def test_live_controller_files_are_not_touched(self):
+        import hashlib
+        import sqlite3
+
+        def state(db):
+            out = {}
+            for p in (db, db + "-wal", db + "-shm"):
+                with open(p, "rb") as f:
+                    out[p] = (hashlib.sha256(f.read()).hexdigest(), os.stat(p).st_mtime_ns)
+            return out
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db, blobs = build_controller(tmp)
+            writer = sqlite3.connect(db)            # a live controller: write-ahead log, connection held open
+            try:
+                writer.execute("pragma journal_mode=wal")
+                writer.execute("update jobs set title = title")
+                writer.commit()
+                before = state(db)
+                m = Memory.load(os.path.join(tmp, "mem"))
+                self.assertEqual(len(learn_from_controller(m, db, blobs)), 5)
+                self.assertEqual(state(db), before)
+            finally:
+                writer.close()
+
+
 if __name__ == "__main__":
     unittest.main()

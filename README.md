@@ -11,7 +11,7 @@ Python 3.12+, standard library only. Nothing here talks to a live service.
 ### How it works
 
 `export` copies a job out of the controller into a self-contained *bundle*
-(one `job.json` per job). The controller database is opened read-only and the
+(one `job.json` per job). The controller database is copied and the copy is read, so the live files are never opened; the
 blob store is only read. Every other command works on bundles.
 
 ```

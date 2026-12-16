@@ -7,7 +7,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
+import time
+from contextlib import contextmanager
 
 SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 ACCEPTANCE_PATH = "tests/test_acceptance.py"
@@ -15,6 +19,47 @@ ACCEPTANCE_PATH = "tests/test_acceptance.py"
 
 class BundleError(Exception):
     pass
+
+
+def _signature(db_path: str) -> tuple:
+    out = []
+    for p in (db_path, db_path + "-wal"):
+        try:
+            st = os.stat(p)
+            out.append((st.st_size, st.st_mtime_ns))
+        except FileNotFoundError:
+            out.append(None)
+    return tuple(out)
+
+
+@contextmanager
+def snapshot(db_path: str, attempts: int = 3, work_dir: str | None = None):
+    """A private copy of the controller database, so the live files are only ever read.
+
+    Opening a live write-ahead-log database, even read-only, writes reader marks into its
+    -shm file. Copying the database and its log and reading the copy touches nothing."""
+    if not os.path.isfile(db_path):
+        raise BundleError(f"no database at {db_path}")
+    if work_dir:
+        os.makedirs(work_dir, exist_ok=True)
+    tmp = tempfile.mkdtemp(prefix="bptools-snap-", dir=work_dir)
+    try:
+        copy = os.path.join(tmp, os.path.basename(db_path))
+        for _ in range(attempts):
+            before = _signature(db_path)
+            shutil.copyfile(db_path, copy)
+            if before[1] is not None:
+                shutil.copyfile(db_path + "-wal", copy + "-wal")
+            elif os.path.exists(copy + "-wal"):
+                os.remove(copy + "-wal")
+            if _signature(db_path) == before:
+                break
+            time.sleep(0.3)
+        else:
+            raise BundleError("controller database kept changing during the copy; try again later")
+        yield copy
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _connect(db_path: str) -> sqlite3.Connection:

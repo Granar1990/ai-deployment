@@ -11,7 +11,7 @@ import re
 from dataclasses import replace
 
 from bptools import autopsy as ap
-from bptools.bundle import export_job, list_jobs, load_bundle
+from bptools.bundle import export_job, list_jobs, load_bundle, snapshot
 from bptools.contracts import ContractError, parse_all, parse_contract
 from bptools.findings import finding_key
 from bptools.plancheck import DEFAULT_MODEL, _features, fit, plancheck, samples
@@ -250,8 +250,10 @@ def learn_bundles(memory: Memory, bundles: list, library=None) -> list:
 def learn_from_controller(memory: Memory, db_path: str, blob_root: str, library=None) -> list:
     """Export (read-only) and learn every finished job the memory has not seen."""
     dest = os.path.join(memory.dir, "bundles")
-    new = [j for j in list_jobs(db_path, finished_only=True) if not memory.is_learned(j)]   # never export a running job
-    learned = learn_bundles(memory, [load_bundle(export_job(db_path, blob_root, j, dest)) for j in new], library)
+    with snapshot(db_path, work_dir=memory.dir) as db:   # the live database is copied, never opened
+        new = [j for j in list_jobs(db, finished_only=True) if not memory.is_learned(j)]   # skip running jobs
+        bundles = [load_bundle(export_job(db, blob_root, j, dest)) for j in new]
+    learned = learn_bundles(memory, bundles, library)
     prune_bundles(memory)
     return learned
 

@@ -9,7 +9,7 @@ import warnings
 from collections import Counter
 
 from bptools import autopsy as ap
-from bptools.bundle import BundleError, expand, export_job, list_jobs, load_bundle
+from bptools.bundle import BundleError, expand, export_job, list_jobs, load_bundle, snapshot
 from bptools.dynvet import mutation_run, skeleton_run
 from bptools.findings import has_errors, instrument_id, render_markdown, to_json
 from bptools.harden import harden_fuzz, harden_static
@@ -38,9 +38,10 @@ def _emit(args, per_job: dict, title: str) -> int:
 
 
 def cmd_export(args) -> int:
-    jobs = list_jobs(args.db) if args.all else [args.job]
-    for j in jobs:
-        print(export_job(args.db, args.blobs, j, args.out))
+    with snapshot(args.db) as db:
+        jobs = list_jobs(db) if args.all else [args.job]
+        for j in jobs:
+            print(export_job(db, args.blobs, j, args.out))
     return 0
 
 
@@ -252,7 +253,7 @@ def build_parser() -> argparse.ArgumentParser:
         return s
 
     s = mem("learn", cmd_learn, "learn from finished jobs: update memory, library, REPORT.md, CANDIDATES.md")
-    s.add_argument("--db", help="controller database (opened read-only)")
+    s.add_argument("--db", help="controller database (copied, then the copy is read)")
     s.add_argument("--blobs")
     s.add_argument("bundles", nargs="*", metavar="BUNDLE")
     s = mem("brief", cmd_brief, "print the briefing, or add it to a request file")
