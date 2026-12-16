@@ -118,5 +118,18 @@ class MemoryTests(unittest.TestCase):
             self.assertTrue(os.path.isdir(os.path.join(tmp, "mem", "bundles", "ok-job")))
 
 
+    def test_running_jobs_are_not_exported(self):
+        import sqlite3
+        with tempfile.TemporaryDirectory() as tmp:
+            db, blobs = build_controller(tmp)
+            con = sqlite3.connect(db)
+            con.execute("update jobs set state='RUNNING' where job_id='ok-job'")
+            con.commit()
+            con.close()
+            m = Memory.load(os.path.join(tmp, "mem"))
+            self.assertEqual(len(learn_from_controller(m, db, blobs)), 4)
+            self.assertFalse(os.path.exists(os.path.join(tmp, "mem", "bundles", "ok-job")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,17 +20,23 @@ class BundleError(Exception):
 def _connect(db_path: str) -> sqlite3.Connection:
     if not os.path.isfile(db_path):
         raise BundleError(f"no database at {db_path}")
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=5.0)
     con.row_factory = sqlite3.Row
     return con
 
 
-def list_jobs(db_path: str) -> list:
+FINISHED_STATES = ("ACCEPTED", "BLOCKED")
+
+
+def list_jobs(db_path: str, finished_only: bool = False) -> list:
     con = _connect(db_path)
     try:
-        return [r[0] for r in con.execute("select job_id from jobs order by created_at, job_id")]
+        rows = con.execute("select job_id, state from jobs order by created_at, job_id").fetchall()
+    except sqlite3.OperationalError as e:      # the controller is mid-checkpoint: try again next time
+        raise BundleError(f"controller database is busy ({e})") from None
     finally:
         con.close()
+    return [r[0] for r in rows if not finished_only or r[1] in FINISHED_STATES]
 
 
 def _loads(text):

@@ -236,5 +236,5 @@ def learn_bundles(memory: Memory, bundles: list, library=None) -> list:
 def learn_from_controller(memory: Memory, db_path: str, blob_root: str, library=None) -> list:
     """Export (read-only) and learn every finished job the memory has not seen."""
     dest = os.path.join(memory.dir, "bundles")
-    new = [j for j in list_jobs(db_path) if not memory.is_learned(j)]
+    new = [j for j in list_jobs(db_path, finished_only=True) if not memory.is_learned(j)]   # never export a running job
     return learn_bundles(memory, [load_bundle(export_job(db_path, blob_root, j, dest)) for j in new], library)
