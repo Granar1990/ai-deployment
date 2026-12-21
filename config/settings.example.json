@@ -1,0 +1,21 @@
+{
+  "holdings_file": "config/holdings.csv",
+  "data_dir": "data",
+  "idle_threshold_pct": 20.0,
+  "idle_window_seconds": 300,
+  "sample_interval_seconds": 5,
+  "busy_abort_pct": 50.0,
+  "cycle_interval_seconds": 900,
+  "history_period": "2y",
+  "pause_file": "data/PAUSE",
+  "web_host": "0.0.0.0",
+  "web_port": 8765,
+  "paper": {
+    "starting_cash": 10000.0,
+    "seed_with_holdings": true,
+    "buy_fraction_of_equity": 0.05,
+    "trim_fraction": 0.25,
+    "max_position_pct": 0.25,
+    "commission": 0.0
+  }
+}
