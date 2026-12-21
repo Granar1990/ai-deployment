@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ALTO Portfolio</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #171b21; --line: #262c35; --text: #e6e9ee; --muted: #8b95a3;
+    --up: #3fb37f; --down: #e0645c; --warn: #d9a441; --accent: #5b9bd5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .04em; }
+  .pill { padding: 3px 10px; border-radius: 999px; font-size: 12px; background: var(--line); color: var(--muted); }
+  .pill.idle { background: rgba(63,179,127,.15); color: var(--up); }
+  .pill.busy { background: rgba(217,164,65,.15); color: var(--warn); }
+  .pill.err { background: rgba(224,100,92,.15); color: var(--down); }
+  .meta { color: var(--muted); font-size: 12px; margin-left: auto; }
+  main { padding: 20px 24px; display: grid; gap: 20px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 12px; font-weight: 600; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  td.num, th.num { text-align: right; }
+  tr.rec { cursor: pointer; }
+  tr.rec:hover, tr.rec.sel { background: #1d232b; }
+  .act { font-weight: 700; font-size: 12px; padding: 2px 8px; border-radius: 4px; }
+  .BUY, .ADD { color: var(--up); background: rgba(63,179,127,.12); }
+  .SELL, .AVOID { color: var(--down); background: rgba(224,100,92,.12); }
+  .TRIM { color: var(--warn); background: rgba(217,164,65,.12); }
+  .HOLD { color: var(--muted); background: var(--line); }
+  .reasons { margin: 8px 0 0; padding-left: 18px; color: var(--muted); }
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 14px; }
+  .kpi { background: #12161b; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .v { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .kpi .l { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+  .pos { color: var(--up); } .neg { color: var(--down); }
+  svg { width: 100%; display: block; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--muted); margin-top: 6px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 5px; }
+  .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+  footer { padding: 0 24px 24px; color: var(--muted); font-size: 12px; }
+  .full { grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ALTO PORTFOLIO</h1>
+  <span id="state" class="pill">connecting…</span>
+  <span id="cpu" class="pill">CPU —</span>
+  <span class="meta" id="lastcycle"></span>
+</header>
+
+<main>
+  <section>
+    <h2>Recommendations</h2>
+    <div id="recs"><div class="empty">Waiting for the first idle cycle…</div></div>
+  </section>
+
+  <section>
+    <h2 id="charttitle">Chart</h2>
+    <div id="chart"><div class="empty">Pick a symbol to see its chart.</div></div>
+    <div id="detail"></div>
+  </section>
+
+  <section class="full">
+    <h2>Paper account vs. buy-and-hold</h2>
+    <div class="kpis" id="kpis"></div>
+    <div id="equity"></div>
+    <div class="legend"><span><i style="background:var(--accent)"></i>Paper strategy</span><span><i style="background:var(--muted)"></i>Your holdings, untouched (+ starting cash)</span></div>
+  </section>
+
+  <section>
+    <h2>Paper positions</h2>
+    <div id="positions"></div>
+  </section>
+
+  <section>
+    <h2>Paper trades</h2>
+    <div id="trades"></div>
+  </section>
+</main>
+<footer>Simulated trades only. Nothing here places real orders. Signals come from technical indicators and are not financial advice.</footer>
+
+<script>
+const $ = id => document.getElementById(id);
+const fmt = (v, d = 2) => v == null ? "—" : Number(v).toLocaleString(undefined, {minimumFractionDigits: d, maximumFractionDigits: d});
+const money = v => v == null ? "—" : "$" + fmt(v);
+const pct = v => v == null ? "—" : (v * 100).toFixed(1) + "%";
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let selected = null, recCache = [];
+
+async function get(url) { const r = await fetch(url); if (!r.ok) throw new Error(r.status); return r.json(); }
+
+function line(points, w, h, lo, hi, color, width = 1.5, dash = "") {
+  const n = points.length; let d = "", pen = false;
+  points.forEach((v, i) => {
+    if (v == null) { pen = false; return; }
+    const x = (i / Math.max(1, n - 1)) * w, y = h - ((v - lo) / (hi - lo || 1)) * h;
+    d += (pen ? "L" : "M") + x.toFixed(1) + "," + y.toFixed(1); pen = true;
+  });
+  return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${width}" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`;
+}
+
+function range(...series) {
+  const all = series.flat().filter(v => v != null);
+  const lo = Math.min(...all), hi = Math.max(...all), pad = (hi - lo) * 0.05 || 1;
+  return [lo - pad, hi + pad];
+}
+
+async function refreshStatus() {
+  try {
+    const s = await get("/api/status");
+    const st = $("state");
+    st.textContent = s.paused ? "paused" : s.state.replace(/-/g, " ");
+    st.className = "pill " + (s.state === "error" ? "err" : s.state === "waiting-for-idle" ? "busy" : "idle");
+    const i = s.idle;
+    $("cpu").textContent = i.avg_cpu_pct == null ? "CPU —" : `CPU ${i.avg_cpu_pct}% avg (idle < ${i.threshold_pct}%)` + (i.samples < i.samples_needed ? ` · warming up ${i.samples}/${i.samples_needed}` : "");
+    $("cpu").className = "pill " + (i.idle ? "idle" : "busy");
+    const c = s.last_cycle;
+    $("lastcycle").textContent = c ? `Last cycle ${new Date(c.started_at).toLocaleString()} · ${c.status}${c.note ? " · " + c.note : ""}` : "No cycles yet";
+  } catch { $("state").textContent = "offline"; $("state").className = "pill err"; }
+}
+
+async function refreshRecs() {
+  const recs = await get("/api/recommendations"); recCache = recs;
+  if (!recs.length) return;
+  const order = {SELL: 0, TRIM: 1, BUY: 2, ADD: 3, AVOID: 4, HOLD: 5};
+  recs.sort((a, b) => (order[a.action] - order[b.action]) || b.score - a.score);
+  $("recs").innerHTML = `<table><thead><tr><th>Symbol</th><th>Action</th><th class="num">Price</th><th class="num">Score</th><th class="num">Conf.</th><th class="num">Stop</th><th class="num">Weight</th></tr></thead><tbody>` +
+    recs.map(r => `<tr class="rec ${r.symbol === selected ? "sel" : ""}" data-s="${esc(r.symbol)}">
+      <td><b>${esc(r.symbol)}</b></td><td><span class="act ${r.action}" title="${esc(r.override || "")}">${r.action}</span>${r.override ? ` <span title="${esc(r.override)}" style="color:var(--warn)">●</span>` : ""}</td>
+      <td class="num">${money(r.price)}</td><td class="num ${r.score > 0 ? "pos" : r.score < 0 ? "neg" : ""}">${fmt(r.score, 1)}</td>
+      <td class="num">${pct(r.confidence)}</td><td class="num">${money(r.stop)}</td><td class="num">${pct(r.weight)}</td></tr>`).join("") + `</tbody></table>`;
+  document.querySelectorAll("tr.rec").forEach(tr => tr.onclick = () => select(tr.dataset.s));
+  if (!selected) select(recs[0].symbol);
+}
+
+async function select(sym) {
+  selected = sym;
+  document.querySelectorAll("tr.rec").forEach(tr => tr.classList.toggle("sel", tr.dataset.s === sym));
+  $("charttitle").textContent = sym + " · 6 months";
+  const rec = recCache.find(r => r.symbol === sym);
+  $("detail").innerHTML = rec ? `<ul class="reasons">${rec.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+  try {
+    const c = await get("/api/chart/" + encodeURIComponent(sym));
+    const W = 600, H = 220, RH = 60;
+    const [lo, hi] = range(c.Close, c.bb_upper, c.bb_lower, c.sma50, c.sma200);
+    const rsiY = v => RH - (v / 100) * RH;
+    $("chart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:220px">
+        ${line(c.bb_upper, W, H, lo, hi, "#3a4350", 1, "3 3")}${line(c.bb_lower, W, H, lo, hi, "#3a4350", 1, "3 3")}
+        ${line(c.sma200, W, H, lo, hi, "#d9a441", 1.2)}${line(c.sma50, W, H, lo, hi, "#a77bd6", 1.2)}
+        ${line(c.Close, W, H, lo, hi, "#5b9bd5", 2)}</svg>
+      <svg viewBox="0 0 ${W} ${RH}" preserveAspectRatio="none" style="height:60px;margin-top:8px">
+        <rect x="0" y="${rsiY(70)}" width="${W}" height="${rsiY(30) - rsiY(70)}" fill="#1d232b"/>
+        ${line(c.rsi14, W, RH, 0, 100, "#8b95a3", 1.2)}</svg>
+      <div class="legend"><span><i style="background:#5b9bd5"></i>Close</span><span><i style="background:#a77bd6"></i>50-day</span><span><i style="background:#d9a441"></i>200-day</span><span><i style="background:#3a4350"></i>Bollinger</span><span>Lower panel: RSI (shaded 30–70)</span></div>
+      <div class="legend"><span>${c.dates[0]} → ${c.dates[c.dates.length - 1]}</span></div>`;
+  } catch { $("chart").innerHTML = `<div class="empty">Chart data appears after the next idle cycle.</div>`; }
+}
+
+async function refreshPaper() {
+  const p = await get("/api/paper");
+  const curve = p.equity_curve, last = curve[curve.length - 1];
+  const diff = last && last.real_value ? last.paper_equity - last.real_value : null;
+  $("kpis").innerHTML = `
+    <div class="kpi"><div class="v">${money(p.equity)}</div><div class="l">Paper equity</div></div>
+    <div class="kpi"><div class="v">${money(p.cash)}</div><div class="l">Paper cash</div></div>
+    <div class="kpi"><div class="v ${diff > 0 ? "pos" : diff < 0 ? "neg" : ""}">${diff == null ? "—" : (diff >= 0 ? "+" : "−") + money(Math.abs(diff))}</div><div class="l">Strategy vs. buy-and-hold</div></div>`;
+  if (curve.length > 1) {
+    const W = 1000, H = 160, a = curve.map(r => r.paper_equity), b = curve.map(r => r.real_value);
+    const [lo, hi] = range(a, b);
+    $("equity").innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="height:160px">${line(b, W, H, lo, hi, "#8b95a3", 1.5)}${line(a, W, H, lo, hi, "#5b9bd5", 2)}</svg>`;
+  } else $("equity").innerHTML = `<div class="empty">The comparison builds up after a few cycles.</div>`;
+  $("positions").innerHTML = p.positions.length ? `<table><thead><tr><th>Symbol</th><th class="num">Shares</th><th class="num">Avg cost</th><th class="num">Price</th><th class="num">Value</th></tr></thead><tbody>` +
+    p.positions.map(x => `<tr><td>${esc(x.symbol)}</td><td class="num">${fmt(x.shares, 2)}</td><td class="num">${money(x.avg_cost)}</td><td class="num">${money(x.price)}</td><td class="num">${money(x.value)}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No positions.</div>`;
+  $("trades").innerHTML = p.trades.length ? `<table><thead><tr><th>When</th><th>Symbol</th><th>Side</th><th class="num">Shares</th><th class="num">Price</th><th>Why</th></tr></thead><tbody>` +
+    p.trades.map(t => `<tr><td>${new Date(t.at).toLocaleDateString()}</td><td>${esc(t.symbol)}</td><td><span class="act ${t.side === "BUY" ? "BUY" : "SELL"}">${t.side}</span></td><td class="num">${fmt(t.shares, 2)}</td><td class="num">${money(t.price)}</td><td>${esc(t.reason || "")}</td></tr>`).join("") + `</tbody></table>`
+    : `<div class="empty">No simulated trades yet.</div>`;
+}
+
+async function refreshAll() {
+  await refreshStatus();
+  try { await refreshRecs(); await refreshPaper(); } catch {}
+}
+refreshAll();
+setInterval(refreshAll, 30000);
+</script>
+</body>
+</html>
